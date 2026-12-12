@@ -1,11 +1,11 @@
 {
-  "name": "東北旅繪 - 家族精華之旅",
+  "name": "東北旅繪 - 夏日家族旅記",
   "short_name": "東北旅繪",
-  "description": "2026 年 8 月 13-19 日家族東北行程：仙台、松島、猊鼻溪、盛岡、輕井澤、東京。",
+  "description": "2026 年 8 月 13-19 日日本家族旅記：仙台、松島、猊鼻溪、盛岡、輕井澤、東京。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f7faf8",
+  "background_color": "#f8f5eb",
   "theme_color": "#1e3d34",
   "lang": "zh-TW",
   "icons": [

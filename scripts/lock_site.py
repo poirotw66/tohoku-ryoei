@@ -1,296 +1,99 @@
-# -*- coding: utf-8 -*-
-"""Encrypt the Jekyll-excluded source into a password-gated index.html."""
-
-from __future__ import annotations
-
+"""Build only the public reader and its encrypted album into _site."""
 import base64
-import getpass
+import hashlib
+import io
 import json
-import sys
+import os
 from pathlib import Path
+import re
+import shutil
 
-from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "_source" / "index.html"
-OUTPUT = ROOT / "index.html"
-PASSWORD_FILE = ROOT / ".site-password"
-ITERATIONS = 260_000
+SRC = ROOT / "_source"
+OUT = ROOT / "_site"
+ITERATIONS = 600_000
 
 
-def derive_key(password: str, salt: bytes) -> bytes:
-    kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=salt,
-        iterations=ITERATIONS,
-    )
-    return kdf.derive(password.encode("utf-8"))
+def read(name):
+    return (SRC / name).read_text(encoding="utf8")
 
 
-def encrypt_html(plaintext: bytes, password: str) -> dict[str, str]:
-    salt = AESGCM.generate_key(bit_length=128)[:16]
-    key = derive_key(password, salt)
-    nonce = AESGCM.generate_key(bit_length=128)[:12]
-    aes = AESGCM(key)
-    ciphertext = aes.encrypt(nonce, plaintext, None)
-    return {
-        "v": 1,
-        "kdf": "pbkdf2-sha256",
-        "iter": ITERATIONS,
-        "salt": base64.b64encode(salt).decode("ascii"),
-        "nonce": base64.b64encode(nonce).decode("ascii"),
-        "data": base64.b64encode(ciphertext).decode("ascii"),
-    }
+def build():
+    password = os.getenv("SITE_PASSWORD")
+    if not password and not os.getenv("CI"):
+        password = (ROOT / ".site-password").read_text(encoding="utf-8-sig").strip()
+    if not password or not password.strip():
+        raise SystemExit("Missing SITE_PASSWORD")
+    salt = os.urandom(16)
+    cipher = AESGCM(hashlib.pbkdf2_hmac("sha256", password.strip().encode(), salt, ITERATIONS))
 
+    def seal(data):
+        nonce = os.urandom(12)
+        return nonce + cipher.encrypt(nonce, data, None)
 
-def unlocker_page(payload: dict[str, str]) -> str:
-    blob = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
-    return f"""<!DOCTYPE html>
-<html lang="zh-TW">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="robots" content="noindex,nofollow">
-  <title>東北旅繪 · 家人專用</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#1e3d34">
-  <meta property="og:type" content="website">
-  <meta property="og:url" content="https://www.bloss0m.com/tohoku-ryoei/">
-  <meta property="og:title" content="東北旅繪 · 家人專用">
-  <meta property="og:description" content="家族東北行程（需密碼），點開後輸入通行密碼即可查看。">
-  <meta name="twitter:card" content="summary">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-  <style>
-    :root {{
-      --ink: #1a2a28;
-      --pine: #2d5a4a;
-      --gold: #c4a574;
-      --paper: #f7faf8;
-      --mist: #7a9e94;
-      --coral: #c45c4a;
-    }}
-    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    body {{
-      min-height: 100svh;
-      display: grid;
-      place-items: center;
-      padding: 1.5rem;
-      font-family: "Noto Sans TC", sans-serif;
-      color: var(--ink);
-      background:
-        linear-gradient(160deg, #1e3d34 0%, #2a5045 45%, #3a6354 100%);
-    }}
-    .card {{
-      width: min(420px, 100%);
-      background: var(--paper);
-      padding: 2rem 1.5rem;
-      box-shadow: 0 24px 60px rgba(0,0,0,.22);
-    }}
-    h1 {{
-      font-family: "Shippori Mincho", serif;
-      font-size: 1.75rem;
-      color: var(--pine);
-      letter-spacing: .08em;
-      margin-bottom: .4rem;
-    }}
-    p {{
-      color: var(--mist);
-      font-size: .92rem;
-      line-height: 1.6;
-      margin-bottom: 1.4rem;
-    }}
-    label {{
-      display: block;
-      font-size: .78rem;
-      font-weight: 700;
-      letter-spacing: .08em;
-      color: var(--pine);
-      margin-bottom: .45rem;
-    }}
-    input {{
-      width: 100%;
-      padding: .85rem 1rem;
-      border: 1px solid rgba(45,90,74,.25);
-      background: #fff;
-      font: inherit;
-      font-size: 1rem;
-      margin-bottom: .9rem;
-    }}
-    input:focus {{ outline: 2px solid var(--gold); border-color: transparent; }}
-    button {{
-      width: 100%;
-      padding: .9rem 1rem;
-      border: none;
-      background: var(--gold);
-      color: var(--ink);
-      font: inherit;
-      font-weight: 700;
-      letter-spacing: .06em;
-      cursor: pointer;
-    }}
-    button:hover {{ filter: brightness(1.05); }}
-    .err {{
-      display: none;
-      margin-top: .85rem;
-      color: var(--coral);
-      font-size: .85rem;
-      font-weight: 500;
-    }}
-    .err.show {{ display: block; }}
-    .hint {{
-      margin-top: 1rem;
-      font-size: .75rem;
-      color: var(--mist);
-    }}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <h1>東北旅繪</h1>
-    <p>此行程僅供家人瀏覽。請輸入通行密碼後繼續。</p>
-    <form id="gate" autocomplete="off">
-      <label for="pw">通行密碼</label>
-      <input id="pw" name="password" type="password" required autofocus placeholder="請輸入密碼">
-      <button type="submit">進入行程</button>
-      <p class="err" id="err" role="alert">密碼不正確，請再試一次。</p>
-    </form>
-    <p class="hint">提示：第一次輸入後，密碼會記在這台裝置的瀏覽器；清除網站資料或更換裝置後需重新輸入。</p>
-  </main>
-  <script>
-    const PAYLOAD = {blob};
-    const SESSION_KEY = "tohoku-family-unlocked-v2";
+    days = json.loads(read("journal.json"))
+    archive = read("archive.html")
+    files = {p["file"] for d in days for n in d["notes"] for p in n["photos"]}
+    files.update(re.findall(r'data-file="([^"]+)"', archive))
+    if OUT.is_symlink() or OUT.resolve().parent != ROOT:
+        raise SystemExit("Unsafe output path")
+    OUT.mkdir(exist_ok=True)
+    media = OUT / "media"
+    if media.is_symlink() or media.resolve().parent != OUT.resolve():
+        raise SystemExit("Unsafe media path")
+    media.mkdir(exist_ok=True)
+    assets = {}
+    for name in sorted(files):
+        if Path(name).name != name:
+            raise ValueError(name)
+        source = ROOT / "images" / name
+        with Image.open(source) as original:
+            image = ImageOps.exif_transpose(original).convert("RGB")
+            item = {"width": image.width, "height": image.height}
+            for size in ("full", "small"):
+                if size == "small":
+                    image.thumbnail((680, 740))
+                    buf = io.BytesIO()
+                    image.save(buf, "WEBP", quality=82)
+                    content = buf.getvalue()
+                else:
+                    content = source.read_bytes()
+                encrypted = seal(content)
+                path = "media/" + hashlib.sha256(encrypted).hexdigest()[:32] + ".bin"
+                (OUT / path).write_bytes(encrypted)
+                item[size] = path
+            assets[name] = item
 
-    async function deriveKey(password, saltB64, iterations) {{
-      const enc = new TextEncoder();
-      const baseKey = await crypto.subtle.importKey(
-        "raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]
-      );
-      const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
-      return crypto.subtle.deriveKey(
-        {{ name: "PBKDF2", salt, iterations, hash: "SHA-256" }},
-        baseKey,
-        {{ name: "AES-GCM", length: 256 }},
-        false,
-        ["decrypt"]
-      );
-    }}
+    active = {Path(a[k]).name for a in assets.values() for k in ("full", "small")}
+    for path in media.glob("*.bin"):
+        if path.name not in active:
+            path.unlink()
+    for name in ("cover.webp", "favicon.svg", "manifest.json", "apple-touch-icon.png",
+                 "icon-192.png", "icon-512.png"):
+        shutil.copyfile(ROOT / name, OUT / name)
 
-    async function decryptWithPassword(password) {{
-      const key = await deriveKey(password, PAYLOAD.salt, PAYLOAD.iter);
-      const nonce = Uint8Array.from(atob(PAYLOAD.nonce), c => c.charCodeAt(0));
-      const data = Uint8Array.from(atob(PAYLOAD.data), c => c.charCodeAt(0));
-      const plain = await crypto.subtle.decrypt({{ name: "AES-GCM", iv: nonce }}, key, data);
-      return new TextDecoder().decode(plain);
-    }}
-
-    function remember(password) {{
-      const value = JSON.stringify({{ p: password }});
-      try {{
-        localStorage.setItem(SESSION_KEY, value);
-        sessionStorage.removeItem(SESSION_KEY);
-      }} catch (e) {{
-        try {{ sessionStorage.setItem(SESSION_KEY, value); }} catch (ignored) {{}}
-      }}
-    }}
-
-    function forget() {{
-      try {{ localStorage.removeItem(SESSION_KEY); }} catch (e) {{}}
-      try {{ sessionStorage.removeItem(SESSION_KEY); }} catch (e) {{}}
-    }}
-
-    function siteBase() {{
-      let path = location.pathname;
-      if (/\\/index\\.html?$/i.test(path)) path = path.replace(/\\/index\\.html?$/i, "/");
-      if (!path.endsWith("/")) path += "/";
-      return location.origin + path;
-    }}
-
-    function withAbsoluteAssets(html) {{
-      const base = siteBase();
-      let out = html;
-      if (!/<base\\s/i.test(out)) {{
-        out = out.replace(/<head([^>]*)>/i, `<head$1><base href="${{base}}">`);
-      }}
-      // Extra safety after document.write: force images/ CSS urls absolute
-      out = out.replace(
-        /(src|href)=(["'])(images\\/[^"']+)\\2/g,
-        (_, attr, q, path) => `${{attr}}=${{q}}${{base}}${{path}}${{q}}`
-      );
-      out = out.replace(
-        /url\\((["']?)(images\\/[^"')]+)\\1\\)/g,
-        (_, q, path) => `url(${{q}}${{base}}${{path}}${{q}})`
-      );
-      return out;
-    }}
-
-    async function tryUnlock(password, save) {{
-      const html = withAbsoluteAssets(await decryptWithPassword(password));
-      if (save) remember(password);
-      document.open();
-      document.write(html);
-      document.close();
-    }}
-
-    (async function boot() {{
-      try {{
-        const raw = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
-        if (!raw) return;
-        const saved = JSON.parse(raw);
-        if (!saved.p) {{
-          forget();
-          return;
-        }}
-        await tryUnlock(saved.p, false);
-      }} catch (e) {{
-        forget();
-      }}
-    }})();
-
-    document.getElementById("gate").addEventListener("submit", async (ev) => {{
-      ev.preventDefault();
-      const err = document.getElementById("err");
-      err.classList.remove("show");
-      const password = document.getElementById("pw").value;
-      try {{
-        await tryUnlock(password, true);
-      }} catch (e) {{
-        err.classList.add("show");
-      }}
-    }});
-  </script>
-</body>
-</html>
-"""
-
-
-def read_password() -> str:
-    if len(sys.argv) > 1:
-        return sys.argv[1]
-    if PASSWORD_FILE.exists():
-        return PASSWORD_FILE.read_text(encoding="utf-8").strip()
-    return getpass.getpass("Family site password: ").strip()
-
-
-def main() -> None:
-    if not SOURCE.exists():
-        raise SystemExit(f"Missing source file: {SOURCE}")
-    password = read_password()
-    if len(password) < 6:
-        raise SystemExit("Password should be at least 6 characters.")
-    plaintext = SOURCE.read_bytes()
-    payload = encrypt_html(plaintext, password)
-    OUTPUT.write_text(unlocker_page(payload), encoding="utf-8")
-    PASSWORD_FILE.write_text(password + "\n", encoding="utf-8")
-    print(f"Locked OK -> {OUTPUT.name} ({OUTPUT.stat().st_size} bytes)")
-    print("Edit _source/index.html next time, then run: python scripts/lock_site.py")
+    template = read("index.html")
+    pages = read("pages.html")
+    addresses = json.loads(read("addresses.json"))
+    payload = json.dumps(dict(days=days, archive=archive, assets=assets, pages=pages, addresses=addresses),
+                         ensure_ascii=False).encode()
+    revision = salt.hex()
+    html = template.replace("/*STYLE*/", read("book.css"))
+    html = html.replace("/*CODE*/", "\n".join(read(f) for f in
+                        ("archive.js", "viewer.js", "book.js", "unlock.js")))
+    html = (html.replace("__SALT__", revision).replace("__ROUNDS__", str(ITERATIONS))
+            .replace("__BOOK__", base64.b64encode(seal(payload)).decode()))
+    worker = (ROOT / "sw.js").read_text(encoding="utf8").replace("__VERSION__", revision)
+    (OUT / "sw.js").write_bytes(worker.encode())
+    total = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file() and p.name != "index.html")
+    total += len(html.encode())
+    html = html.replace("0000000000", str(total).zfill(10), 1)
+    (OUT / "index.html").write_bytes(html.encode())
+    print(f"{len(files)} protected pictures, {total / 1e6:.1f} MB")
 
 
 if __name__ == "__main__":
-    main()
+    build()
